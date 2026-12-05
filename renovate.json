@@ -1,0 +1,16 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "pip-compile": {
+    "managerFilePatterns": ["/(^|/)requirements(-[a-z]+)?\\.txt$/"]
+  },
+  "pip_requirements": {
+    "enabled": false
+  },
+  "packageRules": [
+    {
+      "description": "The PyTorch index publishes no release timestamps, so a minimum release age would hold its updates forever.",
+      "matchRegistryUrls": ["https://download.pytorch.org/whl/cpu"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    }
+  ]
+}
