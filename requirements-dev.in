@@ -1,0 +1,4 @@
+# Test tooling (not installed in the image). Constrained to the runtime lock so
+# a test dependency can never shift a runtime pin.
+-c requirements.txt
+pytest==9.2.0
