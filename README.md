@@ -286,7 +286,7 @@ uv venv --python 3.13 .venv
 
 # Install CPU-only torch (avoids pulling multi-GB CUDA deps) + the rest
 VIRTUAL_ENV=.venv uv pip install -r requirements-torch.txt
-VIRTUAL_ENV=.venv uv pip install -r requirements-dev.txt
+VIRTUAL_ENV=.venv uv pip install -r requirements.txt -r requirements-dev.txt
 
 # Create the (untracked) live config from the template
 cp config/global_config.example.json config/global_config.json

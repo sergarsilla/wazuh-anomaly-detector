@@ -1,0 +1,8 @@
+# Runtime dependencies from PyPI. torch is in requirements-torch.in because it
+# comes from the CPU-only PyTorch index. requirements.txt is the full lock
+# compiled from this file; regenerate it with the command in its header.
+
+# Numerical processing & classical ML
+numpy==2.5.4
+scikit-learn==1.9.1
+pandas==3.1.1
