@@ -1,10 +1,7 @@
-# Core deep learning (CPU-only build — see README for install instructions)
-torch>=2.2
+# Runtime dependencies from PyPI. torch is in requirements-torch.txt because it
+# comes from the CPU-only PyTorch index.
 
 # Numerical processing & classical ML
-numpy>=1.26
-scikit-learn>=1.4
-pandas>=2.2
-
-# Testing
-pytest>=8.0
+numpy==2.5.4
+scikit-learn==1.9.1
+pandas==3.1.1

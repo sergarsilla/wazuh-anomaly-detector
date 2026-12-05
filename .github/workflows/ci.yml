@@ -15,7 +15,7 @@ jobs:
           python-version: "3.13"
       - name: Install CPU PyTorch and dependencies
         run: |
-          pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2"
-          pip install "numpy>=1.26" "scikit-learn>=1.4" "pandas>=2.2" "pytest>=8"
+          pip install -r requirements-torch.txt
+          pip install -r requirements-dev.txt
       - name: Run tests
         run: PYTHONPATH=. pytest -q
