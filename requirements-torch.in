@@ -1,0 +1,7 @@
+# Core deep learning, CPU-only build: inference runs on CPU, so the CUDA wheels
+# would only add multi-GB layers. Installed in its own pip run because an
+# index-url applies to every package in the run, and the rest come from PyPI.
+# requirements-torch.txt is the full lock compiled from this file, including
+# torch's own dependencies; regenerate it with the command in its header.
+--index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0

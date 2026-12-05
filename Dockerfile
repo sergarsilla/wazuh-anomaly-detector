@@ -10,9 +10,9 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 # Install dependencies first (better layer caching). torch comes from the CPU index.
-COPY requirements.txt .
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch>=2.2" \
- && pip install --no-cache-dir "numpy>=1.26" "scikit-learn>=1.4" "pandas>=2.2"
+COPY requirements-torch.txt requirements.txt ./
+RUN pip install --no-cache-dir -r requirements-torch.txt \
+ && pip install --no-cache-dir -r requirements.txt
 
 # Application code. config/ and models/ are mounted as volumes at runtime so the
 # trained model and tuned thresholds can change without rebuilding the image.

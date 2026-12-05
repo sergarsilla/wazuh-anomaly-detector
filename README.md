@@ -285,8 +285,8 @@ For working on the code (tests, experimentation) without Docker:
 uv venv --python 3.13 .venv
 
 # Install CPU-only torch (avoids pulling multi-GB CUDA deps) + the rest
-VIRTUAL_ENV=.venv uv pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2"
-VIRTUAL_ENV=.venv uv pip install "numpy>=1.26" "scikit-learn>=1.4" "pandas>=2.2" "pytest>=8.0"
+VIRTUAL_ENV=.venv uv pip install -r requirements-torch.txt
+VIRTUAL_ENV=.venv uv pip install -r requirements.txt -r requirements-dev.txt
 
 # Create the (untracked) live config from the template
 cp config/global_config.example.json config/global_config.json
