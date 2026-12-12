@@ -3,6 +3,6 @@
 # compiled from this file; regenerate it with the command in its header.
 
 # Numerical processing & classical ML
-numpy==2.5.4
+numpy==2.5.5
 scikit-learn==1.9.1
-pandas==3.1.1
+pandas==3.1.2
