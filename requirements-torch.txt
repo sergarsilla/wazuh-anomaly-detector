@@ -18,9 +18,7 @@ setuptools==78.1.0
     # via torch
 sympy==1.14.0
     # via torch
-torch==2.15.0 ; sys_platform == 'darwin'
-    # via -r requirements-torch.in
-torch==2.15.0+cpu ; sys_platform != 'darwin'
+torch==2.16.0+cpu
     # via -r requirements-torch.in
 typing-extensions==4.16.0
     # via torch
