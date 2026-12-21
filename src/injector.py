@@ -42,6 +42,7 @@ class WazuhSocketInjector:
         agent_name: str = "",
         severity: Optional[float] = None,
         top_features: Optional[List[Dict[str, Any]]] = None,
+        seen_days: Optional[int] = None,
     ) -> bool:
         """Send a single anomaly alert. Returns ``True`` on success.
 
@@ -71,6 +72,10 @@ class WazuhSocketInjector:
         }
         if severity is not None:
             incident["severity"] = round(float(severity), 2)
+        if seen_days is not None:
+            # Days this behaviour was already seen in the baseline window: 0 means
+            # never before, the strongest context a triage layer can get.
+            incident["behaviour_seen_days"] = int(seen_days)
         if top_features:
             incident["top_features"] = top_features
             # Flat, human-readable summary for the rule description / dashboard;

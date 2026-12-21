@@ -214,7 +214,7 @@ only then promote:
 
 ```bash
 # Candidate config: same settings, its own model file
-sudo python3 -c "import json;c=json.load(open('config/global_config.json'));c['model_save_path']='models/candidate.pt';json.dump(c,open('models/candidate.config.json','w'),indent=2)"
+sudo python3 -c "import json;c=json.load(open('config/global_config.json'));c['model_save_path']='models/candidate.pt';c.setdefault('behaviour_baseline',{})['path']='models/candidate-$(date +%F)-baseline.sqlite';json.dump(c,open('models/candidate.config.json','w'),indent=2)"
 # Rotated days only, so today's archives.json stays unseen for the comparison below
 sudo docker compose run --rm --build -e CONFIG_PATH=models/candidate.config.json \
   -e 'ARCHIVES_PATH=/var/ossec/logs/archives/*/*/ossec-archive-*.json.gz' trainer
@@ -252,6 +252,38 @@ that value, and a one-indicator attack then scores barely over the threshold.
 When the acceptance check shows attacks at ~1.0x tau, set
 `anomaly_threshold_tau` by hand between the highest benign score and the
 lowest attack score it reports, and re-run the check.
+
+### Learning what is routine: the behaviour baseline
+
+The autoencoder judges how unusual an event *looks*; on its own it has no memory
+of how often it has already happened. A command that sets an indicator flag
+scores above tau every single time, so a monitoring agent restarting a service
+hundreds of times a day would alert forever.
+
+The baseline adds that memory. Every scored event is recorded as an occurrence
+of its behaviour, `(host, user, command template, indicators)`, where the
+template keeps the program and its first positional arguments and masks
+numbers, ids and paths. An anomaly whose behaviour was already seen on at least
+`min_days` distinct days (and `min_count` times) within the last `window_days`
+is treated as routine and not alerted. Behaviours carrying a critical indicator
+(an interactive shell, a decoded payload, stopping security tooling, wiping
+logs, reading credentials…) need `critical_min_days` instead.
+
+- New behaviour always alerts, and the alert carries `behaviour_seen_days` (0 =
+  never seen before) for the analyst and the triage layer.
+- A new risk on a known entry point is a new behaviour: `docker exec … curl`
+  being routine does not make `docker exec … curl | sh` routine.
+- Counting distinct days means one noisy afternoon teaches nothing.
+- Trade-off: something malicious that recurs daily is learnt after
+  `critical_min_days` days of alerts. Keep that window longer than the time it
+  takes someone to read them.
+
+Training seeds the baseline from the same pass over the archive history, so a
+freshly trained detector already knows what is routine; the live detector keeps
+learning from then on. When training a candidate next to a running detector,
+give it its own dated `behaviour_baseline.path` so the two never write to one
+file (a promoted candidate's path becomes the live one, so never reuse it);
+training always seeds into an empty file.
 
 ### Seeing more than sudo: auditd execve
 
@@ -317,6 +349,7 @@ All runtime settings live in [`config/global_config.json`](config/global_config.
 | `tau_percentile` | Percentile of normal-traffic error used as the threshold (default 99.9) |
 | `alert_cooldown_seconds` | Per-signature throttle between repeat alerts, in seconds (default 1800) |
 | `include_audit_execve` | Also score auditd `execve` records, not only sudo (default `false`; see below) |
+| `behaviour_baseline` | Learned routine: `enabled`, `path`, `min_days`, `min_count`, `window_days`, `critical_min_days` (see below) |
 | `scaler_mean` / `scaler_var` | Normalization params (written by `train.py`) |
 
 > `anomaly_threshold_tau`, `scaler_mean` and `scaler_var` start empty/zero and are

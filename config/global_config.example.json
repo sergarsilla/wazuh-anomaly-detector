@@ -12,5 +12,13 @@
   "alert_cooldown_seconds": 1800,
   "include_audit_execve": false,
   "scaler_mean": [],
-  "scaler_var": []
+  "scaler_var": [],
+  "behaviour_baseline": {
+    "enabled": true,
+    "path": "models/behaviour_baseline.sqlite",
+    "min_days": 3,
+    "min_count": 5,
+    "window_days": 30,
+    "critical_min_days": 7
+  }
 }

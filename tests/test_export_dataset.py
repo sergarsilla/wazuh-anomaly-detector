@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from src.baseline import BehaviourBaseline, behaviour_key
 from src.features import INPUT_DIM
 from training.export_dataset import (
     build_vectors,
@@ -182,3 +183,22 @@ def test_a_command_repeated_all_day_is_capped(tmp_path: Path) -> None:
 
     assert capped.shape[0] == 50 + 3 + 5
     assert uncapped.shape[0] == 508
+
+
+def test_build_vectors_seeds_the_baseline_with_every_event(tmp_path: Path) -> None:
+    """The cap limits training rows, not what the baseline learns recurs."""
+    archives = tmp_path / "archives.json"
+    lines = []
+    for day in ("2026-10-26", "2026-10-27", "2026-10-28"):
+        event = {"timestamp": f"{day}T10:00:00.000+0000", "agent": {"id": "024"},
+                 "data": {"command": "/usr/bin/systemctl is-active demo.service",
+                          "srcuser": "snap_daemon"}}
+        lines += [json.dumps(event)] * 80
+    archives.write_text("\n".join(lines) + "\n")
+    baseline = BehaviourBaseline(min_days=3, min_count=5)
+
+    build_vectors(str(archives), max_per_command_per_day=50, baseline=baseline)
+
+    key = behaviour_key(json.loads(lines[0]))
+    assert baseline.seen_days(key, "2026-10-29") == 3
+    assert baseline.is_established(key, "2026-10-29")
