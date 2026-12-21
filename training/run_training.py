@@ -24,9 +24,11 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from src.baseline import BehaviourBaseline  # noqa: E402
 from src.config import load_config  # noqa: E402
 from training.evaluate import calculate_anomaly_threshold  # noqa: E402
 from training.export_dataset import export_dataset  # noqa: E402
@@ -42,14 +44,22 @@ def run_training(
     """Export, train and compute the threshold from archive logs."""
     with tempfile.TemporaryDirectory() as work_dir:
         print(f"[1/3] Exporting feature vectors from {archives_path} ...")
-        include_audit = bool(load_config(config_path).get("include_audit_execve", False))
+        config = load_config(config_path)
+        include_audit = bool(config.get("include_audit_execve", False))
+        # Seeded from the same pass over the history, so the detector starts out
+        # knowing which behaviours are routine instead of relearning them live.
+        baseline = BehaviourBaseline.from_config(config)
         total = export_dataset(
             archives_path,
             work_dir,
             validation_ratio=validation_ratio,
             max_events=max_events,
             include_audit_execve=include_audit,
+            baseline=baseline,
         )
+        if baseline is not None:
+            baseline.prune(time.strftime("%Y-%m-%d", time.gmtime()))
+            baseline.close()
         if total == 0:
             raise SystemExit(
                 "No usable events found in the archives log; nothing to train on. "

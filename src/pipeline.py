@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import torch
 
+from src.baseline import BehaviourBaseline, behaviour_key
 from src.config import load_config
 from src.features import (
     FEATURE_SCHEMA_VERSION,
@@ -159,12 +160,17 @@ def process_line(
     scaler_var: List[float],
     recent_alerts: Dict[AlertSignature, float],
     cooldown: float,
+    baseline: Optional[BehaviourBaseline] = None,
 ) -> Optional[float]:
     """Process one raw log line; inject an alert if it scores above ``tau``.
 
     Alerts for an identical signature ``(agent, process, score)`` are throttled
     to at most one per ``cooldown`` seconds so a recurring benign event cannot
     flood the dashboard.
+
+    With a ``baseline``, every scored event is recorded as an occurrence of its
+    behaviour, and an anomaly whose behaviour is already established is not
+    alerted: it is routine for that host and user, however unusual it looks.
 
     Returns the reconstruction error, or ``None`` if the line was dropped
     (corrupt, no telemetry, or a transient processing error).
@@ -180,6 +186,19 @@ def process_line(
         )
     except Exception:  # noqa: BLE001 - one bad event must not stop the pipeline
         return None
+
+    seen_days: Optional[int] = None
+    if baseline is not None:
+        key = behaviour_key(event)
+        day = str(event.get("timestamp", ""))[:10] or time.strftime("%Y-%m-%d", time.gmtime())
+        # Judge against the history before this event, then learn from it.
+        if mse > tau:
+            if baseline.is_established(key, day):
+                baseline.suppressed += 1
+                baseline.observe(key, day)
+                return mse
+            seen_days = baseline.seen_days(key, day)
+        baseline.observe(key, day)
 
     if mse > tau:
         data = event.get("data", {})
@@ -215,6 +234,7 @@ def process_line(
                 agent_name=agent_name,
                 severity=severity,
                 top_features=top_features,
+                seen_days=seen_days,
             )
             logger.info(
                 "anomaly: agent=%s user=%s process=%s score=%.4f tau=%.4f sent=%s",
@@ -257,6 +277,7 @@ def run_realtime_inference(config_path: str = "config/global_config.json") -> No
 
     # Per-signature throttle state for the lifetime of the process.
     recent_alerts: Dict[AlertSignature, float] = {}
+    baseline = BehaviourBaseline.from_config(config)
 
     logger.info(
         "detector started: archives=%s tau=%.4f model=%s",
@@ -267,6 +288,7 @@ def run_realtime_inference(config_path: str = "config/global_config.json") -> No
 
     processed = 0
     anomalies = 0
+    last_prune = ""
     for raw_line in tail_wazuh_archives(config["wazuh_archives_path"]):
         mse = process_line(
             raw_line,
@@ -279,12 +301,26 @@ def run_realtime_inference(config_path: str = "config/global_config.json") -> No
             scaler_var,
             recent_alerts,
             cooldown,
+            baseline,
         )
         processed += 1
         if mse is not None and mse > tau:
             anomalies += 1
         if processed % HEARTBEAT_EVERY == 0:
-            logger.info("heartbeat: processed=%d anomalies=%d", processed, anomalies)
+            suppressed = 0
+            if baseline is not None:
+                baseline.flush()
+                suppressed = baseline.suppressed
+                today = time.strftime("%Y-%m-%d", time.gmtime())
+                if today != last_prune:
+                    baseline.prune(today)
+                    last_prune = today
+            logger.info(
+                "heartbeat: processed=%d anomalies=%d learned_routine=%d",
+                processed,
+                anomalies,
+                suppressed,
+            )
 
 
 if __name__ == "__main__":

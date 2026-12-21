@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from src.baseline import BehaviourBaseline
 from src.features import FEATURE_SCHEMA_VERSION, LogVectorizer
 from src.injector import QUEUE_PREFIX, WazuhSocketInjector
 from src.model import LogAutoencoder
@@ -255,3 +256,57 @@ def test_process_line_drops_event_without_process_telemetry() -> None:
         cooldown=1800.0,
     )
     assert result is None
+
+
+def _timestamped_event_line(day: str) -> str:
+    return json.dumps(
+        {
+            "timestamp": f"{day}T10:00:00.000+0000",
+            "agent": {"id": "024"},
+            "data": {"srcuser": "snap_daemon", "command": "/usr/bin/systemctl enable demo.service"},
+        }
+    )
+
+
+def _run_line(line: str, injector: WazuhSocketInjector, baseline: BehaviourBaseline) -> None:
+    model = LogAutoencoder()
+    model.eval()
+    process_line(
+        line,
+        ISOSanitizer(),
+        LogVectorizer(),
+        model,
+        injector,
+        tau=-1.0,
+        scaler_mean=IDENTITY_MEAN,
+        scaler_var=IDENTITY_VAR,
+        recent_alerts={},
+        cooldown=0.0,
+        baseline=baseline,
+    )
+
+
+def test_established_behaviour_is_learnt_and_stops_alerting(tmp_path: Path) -> None:
+    socket_path = str(tmp_path / "queue")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    server.bind(socket_path)
+    server.setblocking(False)
+    try:
+        injector = WazuhSocketInjector(socket_path)
+        baseline = BehaviourBaseline(min_days=3, min_count=3)
+        for day in ("2026-12-01", "2026-12-02", "2026-12-03"):
+            _run_line(_timestamped_event_line(day), injector, baseline)
+        first = json.loads(server.recv(65536).decode("utf-8")[len(QUEUE_PREFIX):])
+        assert first["anomaly_detector"]["behaviour_seen_days"] == 0
+        while True:
+            try:
+                server.recv(65536)
+            except BlockingIOError:
+                break
+
+        _run_line(_timestamped_event_line("2026-12-04"), injector, baseline)
+        with pytest.raises(BlockingIOError):
+            server.recv(65536)
+        assert baseline.suppressed == 1
+    finally:
+        server.close()
