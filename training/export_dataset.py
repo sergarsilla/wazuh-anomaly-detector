@@ -33,6 +33,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from src.baseline import BehaviourBaseline, behaviour_key  # noqa: E402
 from src.features import INPUT_DIM, LogVectorizer, read_agent_id, read_command  # noqa: E402
 from src.sanitizer import ISOSanitizer  # noqa: E402
 
@@ -118,6 +119,7 @@ def build_vectors(
     max_events: Optional[int] = None,
     max_per_command_per_day: Optional[int] = DEFAULT_MAX_PER_COMMAND_PER_DAY,
     include_audit_execve: bool = False,
+    baseline: Optional[BehaviourBaseline] = None,
 ) -> np.ndarray:
     """Read archive logs and return an (n_events, INPUT_DIM) float32 array.
 
@@ -125,7 +127,8 @@ def build_vectors(
     ``*.json.gz`` history is read and decompressed too). Corrupt lines and events
     without useful telemetry are skipped silently, like the live pipeline does.
     Identical ``(day, agent, command)`` events beyond ``max_per_command_per_day``
-    are dropped; ``None`` keeps every repeat.
+    are dropped; ``None`` keeps every repeat. A ``baseline`` records every usable
+    event, before the cap, so it learns how often each behaviour really recurs.
     """
     sanitizer = ISOSanitizer(include_audit_execve=include_audit_execve)
     vectorizer = LogVectorizer()
@@ -136,8 +139,11 @@ def build_vectors(
         event = sanitizer.process_event(line)
         if event is None:
             continue
+        day = str(event.get("timestamp", ""))[:10]
+        if baseline is not None and day:
+            baseline.observe(behaviour_key(event), day)
         if max_per_command_per_day is not None:
-            key = (str(event.get("timestamp", ""))[:10], read_agent_id(event), read_command(event["data"]))
+            key = (day, read_agent_id(event), read_command(event["data"]))
             seen[key] += 1
             if seen[key] > max_per_command_per_day:
                 continue
@@ -157,6 +163,7 @@ def export_dataset(
     max_events: Optional[int] = None,
     seed: int = 42,
     include_audit_execve: bool = False,
+    baseline: Optional[BehaviourBaseline] = None,
 ) -> int:
     """Export feature vectors from an archives log into train/val ``.npy`` files.
 
@@ -168,12 +175,16 @@ def export_dataset(
         max_events: Optional cap on the number of events to process.
         seed: RNG seed for shuffling the training set, for reproducible runs.
         include_audit_execve: Also learn from auditd ``execve`` records.
+        baseline: Optional behaviour baseline to seed from the same history.
 
     Returns:
         The total number of feature vectors exported.
     """
     vectors = build_vectors(
-        archives_path, max_events=max_events, include_audit_execve=include_audit_execve
+        archives_path,
+        max_events=max_events,
+        include_audit_execve=include_audit_execve,
+        baseline=baseline,
     )
     total = int(vectors.shape[0])
     os.makedirs(output_dir, exist_ok=True)
