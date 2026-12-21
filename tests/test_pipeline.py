@@ -310,3 +310,21 @@ def test_established_behaviour_is_learnt_and_stops_alerting(tmp_path: Path) -> N
         assert baseline.suppressed == 1
     finally:
         server.close()
+
+
+def test_a_failing_baseline_never_stops_detection(tmp_path: Path) -> None:
+    """A locked or corrupt store must degrade to plain alerting, not crash."""
+
+    class _BrokenBaseline(BehaviourBaseline):
+        def is_established(self, key, today):
+            raise RuntimeError("database is locked")
+
+    socket_path = str(tmp_path / "queue")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    server.bind(socket_path)
+    try:
+        _run_line(_timestamped_event_line("2026-12-01"), WazuhSocketInjector(socket_path), _BrokenBaseline())
+        alert = json.loads(server.recv(65536).decode("utf-8")[len(QUEUE_PREFIX):])
+        assert "behaviour_seen_days" not in alert["anomaly_detector"]
+    finally:
+        server.close()

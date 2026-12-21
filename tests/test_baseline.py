@@ -20,7 +20,7 @@ def test_template_keeps_program_and_subcommand_but_masks_volatile_parts() -> Non
         "systemctl is-active unified-monitoring-agent.service"
     )
     assert command_template("/usr/bin/kill -9 48213") == command_template("/usr/bin/kill -9 7")
-    assert command_template("cat /tmp/build-1234/out.log") == "cat out.log"
+    assert command_template("cat /tmp/build-1234/out.log") == "cat tmp:out.log"
 
 
 def test_template_ignores_launch_wrappers_and_their_options() -> None:
@@ -107,3 +107,38 @@ def test_prune_drops_days_outside_the_window(tmp_path: Path) -> None:
     _observe_days(baseline, _key(), days=2)
     baseline.prune("2027-03-01")
     assert baseline.seen_days(_key(), "2026-12-03") == 0
+
+
+def test_template_keeps_where_a_script_lives() -> None:
+    """A script dropped in /tmp must not inherit the history of a system one."""
+    assert command_template("bash /tmp/.x/backup.sh") != command_template("bash /usr/local/bin/backup.sh")
+    assert command_template("/tmp/sshd -D") != command_template("/usr/sbin/sshd -D")
+    assert command_template("cat /home/alice/notes") != command_template("cat /etc/notes")
+
+
+def test_template_treats_durations_and_masks_as_wrapper_arguments() -> None:
+    assert command_template("timeout 5m curl x") == command_template("timeout 30 curl x") == "curl x"
+    assert command_template("taskset 0x1 nice -n 5 make") == "make"
+
+
+def test_event_without_a_command_is_keyed_by_its_process() -> None:
+    first = behaviour_key({"agent": {"id": "1"}, "data": {"srcuser": "u", "process_name": "/usr/bin/foo"}})
+    second = behaviour_key({"agent": {"id": "1"}, "data": {"srcuser": "u", "process_name": "/tmp/bar"}})
+    assert first.template and first.template != second.template
+
+
+def test_seen_days_counts_only_earlier_days() -> None:
+    """Repeats earlier the same day are not history: an attacker repeating a
+    command within the hour must still look new."""
+    baseline = BehaviourBaseline()
+    baseline.observe(_key(), "2026-12-05")
+    baseline.observe(_key(), "2026-12-05")
+    assert baseline.seen_days(_key(), "2026-12-05") == 0
+    assert baseline.seen_days(_key(), "2026-12-06") == 1
+
+
+def test_malformed_day_is_not_established_instead_of_raising() -> None:
+    baseline = BehaviourBaseline()
+    baseline.observe(_key(), "garbage")
+    assert not baseline.is_established(_key(), "garbage")
+    assert baseline.seen_days(_key(), "garbage") == 0

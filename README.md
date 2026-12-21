@@ -214,7 +214,7 @@ only then promote:
 
 ```bash
 # Candidate config: same settings, its own model file
-sudo python3 -c "import json;c=json.load(open('config/global_config.json'));c['model_save_path']='models/candidate.pt';c.setdefault('behaviour_baseline',{})['path']='models/candidate-baseline.sqlite';json.dump(c,open('models/candidate.config.json','w'),indent=2)"
+sudo python3 -c "import json;c=json.load(open('config/global_config.json'));c['model_save_path']='models/candidate.pt';c.setdefault('behaviour_baseline',{})['path']='models/candidate-$(date +%F)-baseline.sqlite';json.dump(c,open('models/candidate.config.json','w'),indent=2)"
 # Rotated days only, so today's archives.json stays unseen for the comparison below
 sudo docker compose run --rm --build -e CONFIG_PATH=models/candidate.config.json \
   -e 'ARCHIVES_PATH=/var/ossec/logs/archives/*/*/ossec-archive-*.json.gz' trainer
@@ -281,7 +281,9 @@ logs, reading credentials…) need `critical_min_days` instead.
 Training seeds the baseline from the same pass over the archive history, so a
 freshly trained detector already knows what is routine; the live detector keeps
 learning from then on. When training a candidate next to a running detector,
-give it its own `behaviour_baseline.path` so the two never write to one file.
+give it its own dated `behaviour_baseline.path` so the two never write to one
+file (a promoted candidate's path becomes the live one, so never reuse it);
+training always seeds into an empty file.
 
 ### Seeing more than sudo: auditd execve
 

@@ -189,16 +189,20 @@ def process_line(
 
     seen_days: Optional[int] = None
     if baseline is not None:
-        key = behaviour_key(event)
-        day = str(event.get("timestamp", ""))[:10] or time.strftime("%Y-%m-%d", time.gmtime())
-        # Judge against the history before this event, then learn from it.
-        if mse > tau:
-            if baseline.is_established(key, day):
-                baseline.suppressed += 1
-                baseline.observe(key, day)
-                return mse
-            seen_days = baseline.seen_days(key, day)
-        baseline.observe(key, day)
+        try:
+            key = behaviour_key(event)
+            day = str(event.get("timestamp", ""))[:10] or time.strftime("%Y-%m-%d", time.gmtime())
+            # Judge against the history before this event, then learn from it.
+            routine = mse > tau and baseline.is_established(key, day)
+            if mse > tau and not routine:
+                seen_days = baseline.seen_days(key, day)
+            baseline.observe(key, day)
+        except Exception:  # noqa: BLE001 - the baseline must never stop detection
+            logger.warning("behaviour baseline unavailable; alerting without it", exc_info=True)
+            routine = False
+        if routine:
+            baseline.suppressed += 1
+            return mse
 
     if mse > tau:
         data = event.get("data", {})
@@ -309,14 +313,17 @@ def run_realtime_inference(config_path: str = "config/global_config.json") -> No
         if processed % HEARTBEAT_EVERY == 0:
             suppressed = 0
             if baseline is not None:
-                baseline.flush()
                 suppressed = baseline.suppressed
-                today = time.strftime("%Y-%m-%d", time.gmtime())
-                if today != last_prune:
-                    baseline.prune(today)
-                    last_prune = today
+                try:
+                    baseline.flush()
+                    today = time.strftime("%Y-%m-%d", time.gmtime())
+                    if today != last_prune:
+                        baseline.prune(today)
+                        last_prune = today
+                except Exception:  # noqa: BLE001 - keep detecting even if the store fails
+                    logger.warning("behaviour baseline flush failed", exc_info=True)
             logger.info(
-                "heartbeat: processed=%d anomalies=%d learned_routine=%d",
+                "heartbeat: processed=%d above_tau=%d suppressed_as_routine=%d",
                 processed,
                 anomalies,
                 suppressed,

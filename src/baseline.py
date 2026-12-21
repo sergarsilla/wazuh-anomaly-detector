@@ -55,6 +55,14 @@ _SHELL_OPERATORS = frozenset({"|", "||", "&&", ";", "&", ">", ">>", "<"})
 _URL = re.compile(r"^([a-z][a-z0-9+.-]*://[^/\s]*)", re.IGNORECASE)
 _HEX_ID = re.compile(r"[0-9a-f]{8,}(?:-[0-9a-f]{4,})*", re.IGNORECASE)
 _DIGITS = re.compile(r"\d+")
+_WRAPPER_VALUE = re.compile(r"^(?:\d+[smhd]?|0x[0-9a-f]+)$", re.IGNORECASE)
+# Where a program or file lives matters: a script dropped in a scratch or home
+# directory must not inherit the history of a system one with the same name.
+_PATH_CLASSES = (
+    (("/tmp/", "/var/tmp/", "/dev/shm/"), "tmp:"),
+    (("/home/", "/root/"), "home:"),
+)
+_PROCESS_FIELDS = ("process_name", "process", "exe", "comm")
 
 
 @dataclass(frozen=True)
@@ -73,7 +81,14 @@ def _split(command: str) -> list[str]:
 
 
 def _is_wrapper_argument(token: str) -> bool:
-    return token.startswith("-") or token.isdigit() or "=" in token
+    return token.startswith("-") or "=" in token or bool(_WRAPPER_VALUE.match(token))
+
+
+def _path_token(token: str) -> str:
+    prefix = next(
+        (label for starts, label in _PATH_CLASSES if token.startswith(starts)), ""
+    )
+    return prefix + (os.path.basename(token.rstrip("/")) or "/")
 
 
 def _normalize_token(token: str) -> str:
@@ -81,7 +96,7 @@ def _normalize_token(token: str) -> str:
     if url:
         token = url.group(1)
     elif "/" in token:
-        token = os.path.basename(token.rstrip("/")) or "/"
+        token = _path_token(token)
     token = _HEX_ID.sub("H", token)
     return _DIGITS.sub("N", token)[:_MAX_TOKEN_LENGTH]
 
@@ -98,7 +113,7 @@ def command_template(command: str) -> str:
     if not tokens:
         return ""
 
-    parts = [os.path.basename(tokens[0])]
+    parts = [_normalize_token(tokens[0])]
     for token in tokens[1:]:
         if token in _SHELL_OPERATORS or len(parts) > _POSITIONAL_TOKENS:
             break
@@ -113,10 +128,20 @@ def behaviour_key(event: Dict[str, Any]) -> BehaviourKey:
     data = event.get("data") if isinstance(event, dict) else None
     data = data if isinstance(data, dict) else {}
     command = read_command(data)
+    template = command_template(command)
+    if not template:
+        # Process telemetry without a command line: key it by the program, so
+        # unrelated command-less events never share one behaviour.
+        program = next(
+            (str(data[f]).strip() for f in _PROCESS_FIELDS
+             if isinstance(data.get(f), (str, int)) and str(data[f]).strip()),
+            "",
+        )
+        template = "proc " + _normalize_token(program) if program else ""
     return BehaviourKey(
         agent=read_agent_id(event),
         user=read_user(data),
-        template=command_template(command),
+        template=template,
         indicators=matched_indicators(command),
     )
 
@@ -136,7 +161,7 @@ class BehaviourBaseline:
     ) -> None:
         if path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        self._db = sqlite3.connect(path)
+        self._db = sqlite3.connect(path, timeout=30)
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS behaviour ("
             " agent TEXT, user TEXT, template TEXT, indicators TEXT, day TEXT, hits INTEGER,"
@@ -151,13 +176,22 @@ class BehaviourBaseline:
         self._pending: Counter = Counter()
 
     @classmethod
-    def from_config(cls, config: Dict[str, Any]) -> Optional["BehaviourBaseline"]:
-        """Build the baseline described by ``config['behaviour_baseline']``, if enabled."""
+    def from_config(
+        cls, config: Dict[str, Any], *, fresh: bool = False
+    ) -> Optional["BehaviourBaseline"]:
+        """Build the baseline described by ``config['behaviour_baseline']``, if enabled.
+
+        ``fresh`` starts from an empty file, so seeding from the archive history
+        never adds the same days' hits on top of an earlier seed.
+        """
         settings = config.get("behaviour_baseline", {})
         if not settings.get("enabled", True):
             return None
+        path = settings.get("path", "models/behaviour_baseline.sqlite")
+        if fresh and os.path.exists(path):
+            os.remove(path)
         return cls(
-            settings.get("path", "models/behaviour_baseline.sqlite"),
+            path,
             min_days=int(settings.get("min_days", 3)),
             min_count=int(settings.get("min_count", 5)),
             window_days=int(settings.get("window_days", 30)),
@@ -184,18 +218,26 @@ class BehaviourBaseline:
         return (date.fromisoformat(today) - timedelta(days=self.window_days)).isoformat()
 
     def _history(self, key: BehaviourKey, today: str) -> tuple[int, int]:
+        """Distinct days and hits on days *before* ``today`` within the window.
+
+        Today is excluded: repeating a command within the same day is not
+        history, so an attacker cannot make it look established by repetition.
+        """
+        try:
+            start = self._window_start(today)
+        except ValueError:
+            return 0, 0
         self.flush()
         days, hits = self._db.execute(
             "SELECT COUNT(*), COALESCE(SUM(hits), 0) FROM behaviour"
             " WHERE agent = ? AND user = ? AND template = ? AND indicators = ?"
-            " AND day >= ? AND day <= ?",
-            (key.agent, key.user, key.template, ",".join(key.indicators),
-             self._window_start(today), today),
+            " AND day >= ? AND day < ?",
+            (key.agent, key.user, key.template, ",".join(key.indicators), start, today),
         ).fetchone()
         return int(days), int(hits)
 
     def seen_days(self, key: BehaviourKey, today: str) -> int:
-        """Distinct days ``key`` was seen within the window ending ``today``."""
+        """Distinct earlier days ``key`` was seen within the window ending ``today``."""
         return self._history(key, today)[0]
 
     def is_established(self, key: BehaviourKey, today: str) -> bool:

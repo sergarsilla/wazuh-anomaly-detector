@@ -48,7 +48,7 @@ def run_training(
         include_audit = bool(config.get("include_audit_execve", False))
         # Seeded from the same pass over the history, so the detector starts out
         # knowing which behaviours are routine instead of relearning them live.
-        baseline = BehaviourBaseline.from_config(config)
+        baseline = BehaviourBaseline.from_config(config, fresh=True)
         total = export_dataset(
             archives_path,
             work_dir,

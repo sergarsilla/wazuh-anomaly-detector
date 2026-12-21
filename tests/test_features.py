@@ -327,3 +327,17 @@ def test_process_name_ignores_structured_values() -> None:
     data = {"process": {"name": "docker-proxy"}, "command": "/usr/bin/docker ps"}
 
     assert read_process_name(data) == "docker"
+
+
+def test_journal_wipe_variants_are_tampering() -> None:
+    index = _flag_index("log_tampering")
+    for wipe in ("journalctl --vacuum-time 1s", "journalctl --vacuum-files 1",
+                 "journalctl --vacuum-time='1s'", "journalctl --vacuum-time=1h",
+                 "journalctl --vacuum-size=10M", "journalctl --vacuum-size 1K"):
+        assert _vector_for(wipe)[index] == INDICATOR_WEIGHT, wipe
+
+
+def test_interactive_flag_after_other_flags() -> None:
+    index = _flag_index("interactive_shell_spawn")
+    for command in ("python -I -i", "python3 -u -i"):
+        assert _vector_for(command)[index] == INDICATOR_WEIGHT, command
