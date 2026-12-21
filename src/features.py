@@ -138,7 +138,8 @@ _FLAG_PATTERNS: Dict[str, re.Pattern[str]] = {
         re.IGNORECASE,
     ),
     "interactive_shell_spawn": re.compile(
-        rf"\b(?:{_INTERPRETERS})\s+-i\b|\bnc\b[^|]*\s-\w*e\w*\s|\bsocat\b.*\bexec\b|"
+        # (?-i:-i): Python's -I (isolated mode) is not interactive.
+        rf"\b(?:{_INTERPRETERS})\s+(?-i:-i)\b|\bnc\b[^|]*\s-\w*e\w*\s|\bsocat\b.*\bexec\b|"
         r"\bpty\.spawn\b",
         re.IGNORECASE,
     ),
@@ -149,7 +150,10 @@ _FLAG_PATTERNS: Dict[str, re.Pattern[str]] = {
     ),
     "log_tampering": re.compile(
         r"\b(?:rm|shred|truncate)\b[^|]*(?:/var/log|\.log)\b|"
-        r"\bjournalctl\s+--(?:vacuum|rotate)|>\s*/var/log/",
+        # A size or age cap is routine maintenance; shrinking the journal to
+        # seconds, minutes, a few MB or a single file erases the evidence.
+        r"\bjournalctl\b[^|]*--vacuum-(?:time=\d+(?-i:s|sec|m|min)?\b|"
+        r"size=(?:\d+[KB]?|\dM)\b|files=1\b)|>\s*/var/log/",
         re.IGNORECASE,
     ),
     "credential_access": re.compile(
@@ -178,6 +182,11 @@ _FLAG_PATTERNS: Dict[str, re.Pattern[str]] = {
         re.IGNORECASE,
     ),
 }
+
+
+def matched_indicators(command: str) -> tuple[str, ...]:
+    """Return the names of the indicator flags ``command`` sets, in vector order."""
+    return tuple(name for name in INDICATOR_FLAGS if _FLAG_PATTERNS[name].search(command))
 
 
 def _scalar_text(value: Any) -> str:
