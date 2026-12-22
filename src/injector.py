@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import json
 import socket
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
+
+from src.features import describe_indicator
 
 # Wazuh queue-message prefix: queue id "1" and our custom location tag.
 QUEUE_PREFIX: str = "1:anomaly_detector:"
@@ -43,6 +45,7 @@ class WazuhSocketInjector:
         severity: Optional[float] = None,
         top_features: Optional[List[Dict[str, Any]]] = None,
         seen_days: Optional[int] = None,
+        raised_by_indicators: Sequence[str] = (),
     ) -> bool:
         """Send a single anomaly alert. Returns ``True`` on success.
 
@@ -56,6 +59,10 @@ class WazuhSocketInjector:
         tau) and ``top_features`` the dimensions that drove the anomaly, both
         added to the payload only when provided so they explain *why* the event
         is anomalous, not just how large the score is.
+
+        ``raised_by_indicators`` names the risk indicators that raised an alert
+        whose score is *below* tau. ``severity`` is then below 1, and the
+        explanation states the indicator instead of the score contributors.
 
         Socket failures (manager down, wrong path, permissions) are caught and
         reported as ``False`` so a transient problem never crashes the pipeline.
@@ -83,6 +90,12 @@ class WazuhSocketInjector:
             incident["explanation"] = "; ".join(
                 str(feature.get("message", "")) for feature in top_features
             )
+        if raised_by_indicators:
+            incident["raised_by_indicators"] = list(raised_by_indicators)
+            reasons = ", ".join(
+                f"{name} ({describe_indicator(name)})" for name in raised_by_indicators
+            )
+            incident["explanation"] = f"score below threshold, raised by risk indicator {reasons}"
         payload = f"{QUEUE_PREFIX}{json.dumps({'anomaly_detector': incident})}"
 
         client = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)

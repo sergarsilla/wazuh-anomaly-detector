@@ -3,7 +3,11 @@
 Ties every component together into the production loop:
 
     tail archives.json -> sanitize -> vectorize -> standardize -> autoencoder
-    -> reconstruction error (MSE) -> if MSE > tau, inject a Wazuh alert.
+    -> reconstruction error (MSE) -> if MSE > tau, or the command sets a risk
+    indicator, and the behaviour is not routine, inject a Wazuh alert.
+
+Indicators alert independently of the score because a retrain can learn a flag
+that recurs in benign traffic, which silently blinds the model to it.
 
 The loop is built to never die on a single malformed event: any per-event error
 is swallowed and the loop moves on.
@@ -23,6 +27,7 @@ from src.config import load_config
 from src.features import (
     FEATURE_SCHEMA_VERSION,
     LogVectorizer,
+    alerting_indicators,
     explain_anomaly,
     read_command,
     read_process_name,
@@ -162,15 +167,19 @@ def process_line(
     cooldown: float,
     baseline: Optional[BehaviourBaseline] = None,
 ) -> Optional[float]:
-    """Process one raw log line; inject an alert if it scores above ``tau``.
+    """Process one raw log line; inject an alert if it is anomalous or risky.
+
+    An event is a candidate when it scores above ``tau`` or when its command
+    sets a risk indicator, whatever the score.
 
     Alerts for an identical signature ``(agent, process, score)`` are throttled
     to at most one per ``cooldown`` seconds so a recurring benign event cannot
     flood the dashboard.
 
     With a ``baseline``, every scored event is recorded as an occurrence of its
-    behaviour, and an anomaly whose behaviour is already established is not
+    behaviour, and a candidate whose behaviour is already established is not
     alerted: it is routine for that host and user, however unusual it looks.
+    Without one, or when it fails, every candidate alerts.
 
     Returns the reconstruction error, or ``None`` if the line was dropped
     (corrupt, no telemetry, or a transient processing error).
@@ -187,14 +196,20 @@ def process_line(
     except Exception:  # noqa: BLE001 - one bad event must not stop the pipeline
         return None
 
+    data = event["data"]
+    command = read_command(data)
+    indicators = alerting_indicators(command)
+    above_tau = mse > tau
+    candidate = above_tau or bool(indicators)
+
     seen_days: Optional[int] = None
     if baseline is not None:
         try:
             key = behaviour_key(event)
             day = str(event.get("timestamp", ""))[:10] or time.strftime("%Y-%m-%d", time.gmtime())
             # Judge against the history before this event, then learn from it.
-            routine = mse > tau and baseline.is_established(key, day)
-            if mse > tau and not routine:
+            routine = candidate and baseline.is_established(key, day)
+            if candidate and not routine:
                 seen_days = baseline.seen_days(key, day)
             baseline.observe(key, day)
         except Exception:  # noqa: BLE001 - the baseline must never stop detection
@@ -204,17 +219,13 @@ def process_line(
             baseline.suppressed += 1
             return mse
 
-    if mse > tau:
-        data = event.get("data", {})
-        if not isinstance(data, dict):
-            data = {}
+    if candidate:
         agent = event.get("agent", {})
         agent = agent if isinstance(agent, dict) else {}
         agent_id = str(agent.get("id", "000"))
         agent_name = str(agent.get("name", ""))
         process_name = read_process_name(data)
         user = read_user(data)
-        command = read_command(data)
         timestamp = str(event.get("timestamp", ""))
 
         # Dedup on the command itself (fall back to the score when there is no
@@ -239,18 +250,34 @@ def process_line(
                 severity=severity,
                 top_features=top_features,
                 seen_days=seen_days,
+                raised_by_indicators=() if above_tau else indicators,
             )
             logger.info(
-                "anomaly: agent=%s user=%s process=%s score=%.4f tau=%.4f sent=%s",
+                "anomaly: agent=%s user=%s process=%s score=%.4f tau=%.4f "
+                "indicators=%s sent=%s",
                 agent_id,
                 user or "-",
                 process_name,
                 mse,
                 tau,
+                ",".join(indicators) or "-",
                 sent,
             )
 
     return mse
+
+
+def open_baseline(config: Dict[str, Any]) -> Optional[BehaviourBaseline]:
+    """Open the configured baseline, or run without one if it cannot be opened.
+
+    A corrupt or unreadable store must not keep the detector in a restart loop:
+    alerting on known routine is noisy, scoring nothing is blind.
+    """
+    try:
+        return BehaviourBaseline.from_config(config)
+    except Exception:  # noqa: BLE001 - any store failure degrades the same way
+        logger.error("behaviour baseline cannot be opened; routine will alert", exc_info=True)
+        return None
 
 
 def run_realtime_inference(config_path: str = "config/global_config.json") -> None:
@@ -281,7 +308,7 @@ def run_realtime_inference(config_path: str = "config/global_config.json") -> No
 
     # Per-signature throttle state for the lifetime of the process.
     recent_alerts: Dict[AlertSignature, float] = {}
-    baseline = BehaviourBaseline.from_config(config)
+    baseline = open_baseline(config)
 
     logger.info(
         "detector started: archives=%s tau=%.4f model=%s",
@@ -291,6 +318,7 @@ def run_realtime_inference(config_path: str = "config/global_config.json") -> No
     )
 
     processed = 0
+    scored = 0
     anomalies = 0
     last_prune = ""
     for raw_line in tail_wazuh_archives(config["wazuh_archives_path"]):
@@ -308,8 +336,10 @@ def run_realtime_inference(config_path: str = "config/global_config.json") -> No
             baseline,
         )
         processed += 1
-        if mse is not None and mse > tau:
-            anomalies += 1
+        if mse is not None:
+            scored += 1
+            if mse > tau:
+                anomalies += 1
         if processed % HEARTBEAT_EVERY == 0:
             suppressed = 0
             if baseline is not None:
@@ -323,8 +353,11 @@ def run_realtime_inference(config_path: str = "config/global_config.json") -> No
                 except Exception:  # noqa: BLE001 - keep detecting even if the store fails
                     logger.warning("behaviour baseline flush failed", exc_info=True)
             logger.info(
-                "heartbeat: processed=%d above_tau=%d suppressed_as_routine=%d",
+                "heartbeat: processed=%d scored=%d dropped=%d above_tau=%d "
+                "suppressed_as_routine=%d",
                 processed,
+                scored,
+                processed - scored,
                 anomalies,
                 suppressed,
             )

@@ -142,3 +142,14 @@ def test_malformed_day_is_not_established_instead_of_raising() -> None:
     baseline.observe(_key(), "garbage")
     assert not baseline.is_established(_key(), "garbage")
     assert baseline.seen_days(_key(), "garbage") == 0
+
+
+def test_persistence_repeated_for_a_few_days_is_not_yet_routine() -> None:
+    """The baseline alone decides these below tau, so three days must not silence them."""
+    baseline = BehaviourBaseline(min_days=3, min_count=5, critical_min_days=7)
+    for indicator in ("persistence_config", "privileged_account_config"):
+        key = _key("tee evil.service", (indicator,))
+        _observe_days(baseline, key, days=6)
+        assert not baseline.is_established(key, "2026-12-07")
+        _observe_days(baseline, key, days=7)
+        assert baseline.is_established(key, "2026-12-08")

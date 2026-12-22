@@ -9,7 +9,6 @@ into the Wazuh dashboard.
 <p>
   <img alt="Python" src="https://img.shields.io/badge/python-3.11%2B-blue">
   <img alt="PyTorch" src="https://img.shields.io/badge/PyTorch-CPU-ee4c2c">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-64%20passing-3fb950">
   <img alt="Docker" src="https://img.shields.io/badge/docker-ready-2496ed">
 </p>
 
@@ -47,6 +46,13 @@ has never seen (an attack), producing a high **reconstruction error**. When that
 error exceeds the dynamic threshold `τ` (a high percentile of the normal-traffic
 error, p99.9 by default), the event is flagged as an anomaly.
 
+A command that sets a **risk indicator** (persistence, downloads, credentials,
+reverse shells…) is flagged whatever its score. The model learns whatever recurs in
+its training data, so a legitimate service that enables a unit every hour can teach
+it that touching persistence is normal, and that must not blind the detector. Either
+way, [behaviour already established](#learning-what-is-routine-the-behaviour-baseline)
+for that host and user does not alert.
+
 Training reads the **full rotated history** Wazuh keeps under
 `/var/ossec/logs/archives/` (the gzipped daily archives), not just the current
 day, so the model learns a representative "normal" and over-flags far less.
@@ -82,8 +88,9 @@ TRAINING (one-off)
                                                           model.pt + config
 
 DETECTION (24/7)
-  archives.json ─► sanitize ─► vectorize ─► autoencoder ─► MSE > τ ? ─► inject alert
-       (tail -f)     (PII)       (64-D)     (reconstruct)               (Wazuh socket)
+  archives.json ─► sanitize ─► vectorize ─► autoencoder ─► MSE > τ, or risk indicator,
+       (tail -f)     (PII)       (64-D)     (reconstruct)     and not routine? ─► inject alert
+                                                                           (Wazuh socket)
                                                                               │
                                                                               ▼
                                                                        Wazuh dashboard
@@ -126,7 +133,7 @@ wazuh-anomaly-detector/
 ├── rules/
 │   └── local_rules.xml         # Custom Wazuh rule (id 100100)
 ├── models/                     # Trained model.pt lands here (generated)
-├── tests/                      # 64 pytest cases
+├── tests/                      # pytest suite
 ├── .github/workflows/ci.yml    # CI: install CPU torch + run pytest
 ├── Dockerfile
 └── docker-compose.yml
@@ -165,6 +172,7 @@ sudo docker compose run --rm --build trainer
 
 # 3b. Check the model catches attacks, not just that it is quiet on normal
 #     traffic. Calibration bounds false positives and says nothing about recall.
+#     It runs the detector's real decision: score, indicators and baseline.
 sudo docker compose run --rm trainer python scripts/validate_detection.py
 
 # 4. Install the Wazuh rule and restart the manager (one-off)
@@ -251,7 +259,7 @@ include legitimate commands that set a flag, the percentile can land just above
 that value, and a one-indicator attack then scores barely over the threshold.
 When the acceptance check shows attacks at ~1.0x tau, set
 `anomaly_threshold_tau` by hand between the highest benign score and the
-lowest attack score it reports, and re-run the check.
+lowest score of an attack it reports as `raised by: score`, and re-run the check.
 
 ### Learning what is routine: the behaviour baseline
 
@@ -263,14 +271,19 @@ hundreds of times a day would alert forever.
 The baseline adds that memory. Every scored event is recorded as an occurrence
 of its behaviour, `(host, user, command template, indicators)`, where the
 template keeps the program and its first positional arguments and masks
-numbers, ids and paths. An anomaly whose behaviour was already seen on at least
+numbers, ids and paths. A flagged event whose behaviour was already seen on at least
 `min_days` distinct days (and `min_count` times) within the last `window_days`
 is treated as routine and not alerted. Behaviours carrying a critical indicator
 (an interactive shell, a decoded payload, stopping security tooling, wiping
-logs, reading credentials…) need `critical_min_days` instead.
+logs, reading credentials, persistence, privileged accounts…) need `critical_min_days` instead.
 
-- New behaviour always alerts, and the alert carries `behaviour_seen_days` (0 =
+- A new behaviour that is flagged always alerts, and the alert carries `behaviour_seen_days` (0 =
   never seen before) for the analyst and the triage layer.
+- An indicator other than `package_management` flags the event even below tau. The
+  alert keeps its real score and a `severity` below 1, and names the cause in
+  `raised_by_indicators` and `explanation`.
+- With the baseline disabled or unreadable, every flagged event alerts, limited
+  only by `alert_cooldown_seconds`.
 - A new risk on a known entry point is a new behaviour: `docker exec … curl`
   being routine does not make `docker exec … curl | sh` routine.
 - Counting distinct days means one noisy afternoon teaches nothing.
@@ -362,6 +375,7 @@ All runtime settings live in [`config/global_config.json`](config/global_config.
 | To check… | Command |
 |-----------|---------|
 | Is the detector running? | `sudo docker compose ps` |
+| Is it scoring events? | `scored=` in the `heartbeat` log line; `dropped=` counts lines with no command to score |
 | Live detector logs | `sudo docker compose logs -f detector` |
 | CPU / RAM usage | `sudo docker stats wazuh-anomaly-detector` |
 | Are alerts reaching Wazuh? | `sudo tail -f /var/ossec/logs/alerts/alerts.json \| grep anomaly_detector` |
@@ -376,8 +390,8 @@ All runtime settings live in [`config/global_config.json`](config/global_config.
 .venv/bin/python -m pytest tests/
 ```
 
-The suite (48 tests) covers PII masking, log-rotation handling, feature extraction,
-per-feature anomaly explanations, the autoencoder, the end-to-end training/threshold
+The suite covers PII masking, log-rotation handling, feature extraction,
+per-feature anomaly explanations, the alert decision and behaviour baseline, the autoencoder, the end-to-end training/threshold
 pipeline, socket injection, the gz-aware history exporter and the threshold-calibration
 and archive-profiling helpers.
 

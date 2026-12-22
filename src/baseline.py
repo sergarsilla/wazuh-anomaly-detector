@@ -28,6 +28,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Dict, FrozenSet, Optional
+from urllib.parse import quote
 
 from src.features import matched_indicators, read_agent_id, read_command, read_user
 
@@ -42,6 +43,8 @@ CRITICAL_INDICATORS: FrozenSet[str] = frozenset(
         "encoded_payload",
         "pipe_to_interpreter",
         "container_escape",
+        "persistence_config",
+        "privileged_account_config",
     }
 )
 
@@ -197,6 +200,26 @@ class BehaviourBaseline:
             window_days=int(settings.get("window_days", 30)),
             critical_min_days=int(settings.get("critical_min_days", 7)),
         )
+
+    @classmethod
+    def snapshot(cls, config: Dict[str, Any]) -> Optional["BehaviourBaseline"]:
+        """Load the configured baseline into memory, leaving its file untouched.
+
+        Returns ``None`` when it is disabled or the file does not exist, so an
+        offline check judges events exactly as a detector without history would.
+        """
+        settings = config.get("behaviour_baseline", {})
+        path = settings.get("path", "models/behaviour_baseline.sqlite")
+        if not settings.get("enabled", True) or not os.path.exists(path):
+            return None
+        in_memory = {**config, "behaviour_baseline": {**settings, "path": ":memory:"}}
+        baseline = cls.from_config(in_memory)
+        source = sqlite3.connect(f"file:{quote(os.path.abspath(path))}?mode=ro", uri=True, timeout=30)
+        try:
+            source.backup(baseline._db)
+        finally:
+            source.close()
+        return baseline
 
     def observe(self, key: BehaviourKey, day: str) -> None:
         """Record one occurrence of ``key`` on ``day`` (YYYY-MM-DD)."""

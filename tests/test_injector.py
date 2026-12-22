@@ -88,6 +88,35 @@ def test_send_alert_omits_explainability_fields_when_absent(tmp_path: Path) -> N
         )["anomaly_detector"]
         assert "severity" not in alert
         assert "top_features" not in alert
+        assert "raised_by_indicators" not in alert
+    finally:
+        server.close()
+
+
+def test_send_alert_states_the_indicator_that_raised_a_low_score(tmp_path: Path) -> None:
+    socket_path = str(tmp_path / "queue")
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    server.bind(socket_path)
+    try:
+        assert WazuhSocketInjector(socket_path).send_alert(
+            "001",
+            100100,
+            0.07,
+            "tee",
+            severity=0.22,
+            top_features=[{"feature": "hour_sin", "message": "unusual time of day"}],
+            raised_by_indicators=("persistence_config",),
+        )
+        alert = json.loads(
+            server.recv(65536).decode("utf-8")[len(QUEUE_PREFIX):]
+        )["anomaly_detector"]
+        assert alert["anomaly_score"] == 0.07
+        assert alert["severity"] == 0.22
+        assert alert["raised_by_indicators"] == ["persistence_config"]
+        assert alert["explanation"] == (
+            "score below threshold, raised by risk indicator "
+            "persistence_config (touches a persistence mechanism)"
+        )
     finally:
         server.close()
 
