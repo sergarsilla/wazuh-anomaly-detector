@@ -11,6 +11,7 @@ from src.features import (
     INDICATOR_WEIGHT,
     INPUT_DIM,
     LogVectorizer,
+    alerting_indicators,
     explain_anomaly,
     feature_layout,
     has_process_telemetry,
@@ -341,3 +342,19 @@ def test_interactive_flag_after_other_flags() -> None:
     index = _flag_index("interactive_shell_spawn")
     for command in ("python -I -i", "python3 -u -i"):
         assert _vector_for(command)[index] == INDICATOR_WEIGHT, command
+
+
+def test_reading_about_a_risky_action_is_not_the_action() -> None:
+    assert alerting_indicators("/usr/bin/zgrep systemctl enable /var/log/app.log.gz") == ()
+    assert alerting_indicators("/usr/bin/cat /etc/cron.d/backup") == ()
+    assert alerting_indicators("/usr/bin/grep curl http://x.example | bash notes") == ()
+
+
+def test_reading_credentials_still_alerts() -> None:
+    assert alerting_indicators("/usr/bin/cat /etc/shadow") == ("credential_access",)
+
+
+def test_a_reader_outside_the_system_path_or_inside_a_shell_still_alerts() -> None:
+    assert alerting_indicators("/tmp/.x/cat /etc/cron.d/backup")
+    assert alerting_indicators("/usr/bin/bash -c 'cat /tmp/x > /etc/cron.d/backup'")
+    assert alerting_indicators("/usr/bin/tee /etc/cron.d/backup")

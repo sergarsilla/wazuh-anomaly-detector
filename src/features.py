@@ -194,9 +194,22 @@ def matched_indicators(command: str) -> tuple[str, ...]:
 ADVISORY_INDICATORS: frozenset[str] = frozenset({"package_management"})
 
 
+# Programs that can only read. Their arguments reach them literally (a pipe or
+# redirect would belong to the calling shell, not to the logged command), so a
+# pattern there is searched for or displayed, not executed.
+_READ_ONLY_PROGRAM = re.compile(
+    r"^/(?:usr/)?bin/(?:[efz]?grep|z?cat|ls|head|tail|wc|stat)(?=\s|$)"
+)
+# Reading is itself the risk for these.
+_READ_INDICATORS: frozenset[str] = frozenset({"credential_access"})
+
+
 def alerting_indicators(command: str) -> tuple[str, ...]:
     """Return the indicators of ``command`` that warrant an alert at any score."""
-    return tuple(name for name in matched_indicators(command) if name not in ADVISORY_INDICATORS)
+    names = (name for name in matched_indicators(command) if name not in ADVISORY_INDICATORS)
+    if _READ_ONLY_PROGRAM.match(command):
+        names = (name for name in names if name in _READ_INDICATORS)
+    return tuple(names)
 
 
 def _scalar_text(value: Any) -> str:
