@@ -318,6 +318,7 @@ def run_realtime_inference(config_path: str = "config/global_config.json") -> No
     )
 
     processed = 0
+    scored = 0
     anomalies = 0
     last_prune = ""
     for raw_line in tail_wazuh_archives(config["wazuh_archives_path"]):
@@ -335,8 +336,10 @@ def run_realtime_inference(config_path: str = "config/global_config.json") -> No
             baseline,
         )
         processed += 1
-        if mse is not None and mse > tau:
-            anomalies += 1
+        if mse is not None:
+            scored += 1
+            if mse > tau:
+                anomalies += 1
         if processed % HEARTBEAT_EVERY == 0:
             suppressed = 0
             if baseline is not None:
@@ -350,8 +353,11 @@ def run_realtime_inference(config_path: str = "config/global_config.json") -> No
                 except Exception:  # noqa: BLE001 - keep detecting even if the store fails
                     logger.warning("behaviour baseline flush failed", exc_info=True)
             logger.info(
-                "heartbeat: processed=%d above_tau=%d suppressed_as_routine=%d",
+                "heartbeat: processed=%d scored=%d dropped=%d above_tau=%d "
+                "suppressed_as_routine=%d",
                 processed,
+                scored,
+                processed - scored,
                 anomalies,
                 suppressed,
             )

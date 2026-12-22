@@ -11,6 +11,7 @@ from src.baseline import BehaviourBaseline
 from src.features import FEATURE_SCHEMA_VERSION, LogVectorizer
 from src.injector import QUEUE_PREFIX, WazuhSocketInjector
 from src.model import LogAutoencoder
+import src.pipeline as pipeline
 from src.pipeline import (
     FeatureSchemaMismatch,
     ensure_schema_compatibility,
@@ -412,3 +413,24 @@ def test_a_corrupt_baseline_file_does_not_stop_the_detector(tmp_path: Path) -> N
     path = tmp_path / "baseline.sqlite"
     path.write_bytes(b"not a database" * 100)
     assert open_baseline({"behaviour_baseline": {"path": str(path)}}) is None
+
+
+def test_heartbeat_separates_scored_from_dropped_lines(monkeypatch, caplog) -> None:
+    """Most archive lines are never scored; counting them all hides a blind detector."""
+    lines = [_sample_event_line(), "{ not json", json.dumps({"data": {"level": "3"}})]
+    config = {
+        "wazuh_archives_path": "unused",
+        "wazuh_socket_path": "/nonexistent/socket",
+        "model_save_path": "unused",
+        "anomaly_threshold_tau": NO_SCORE_REACHES,
+        "scaler_mean": IDENTITY_MEAN,
+        "scaler_var": IDENTITY_VAR,
+        "behaviour_baseline": {"enabled": False},
+    }
+    monkeypatch.setattr(pipeline, "HEARTBEAT_EVERY", len(lines))
+    monkeypatch.setattr(pipeline, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline, "load_inference_model", lambda cfg: LogAutoencoder().eval())
+    monkeypatch.setattr(pipeline, "tail_wazuh_archives", lambda path: iter(lines))
+    with caplog.at_level("INFO"):
+        pipeline.run_realtime_inference("unused")
+    assert "processed=3 scored=1 dropped=2 above_tau=0" in caplog.text
