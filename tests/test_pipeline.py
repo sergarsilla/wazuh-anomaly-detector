@@ -11,9 +11,11 @@ from src.baseline import BehaviourBaseline
 from src.features import FEATURE_SCHEMA_VERSION, LogVectorizer
 from src.injector import QUEUE_PREFIX, WazuhSocketInjector
 from src.model import LogAutoencoder
+import src.pipeline as pipeline
 from src.pipeline import (
     FeatureSchemaMismatch,
     ensure_schema_compatibility,
+    open_baseline,
     process_line,
     reconstruction_details,
     reconstruction_error,
@@ -293,7 +295,7 @@ def test_established_behaviour_is_learnt_and_stops_alerting(tmp_path: Path) -> N
     server.setblocking(False)
     try:
         injector = WazuhSocketInjector(socket_path)
-        baseline = BehaviourBaseline(min_days=3, min_count=3)
+        baseline = BehaviourBaseline(min_count=3, critical_min_days=3)
         for day in ("2026-12-01", "2026-12-02", "2026-12-03"):
             _run_line(_timestamped_event_line(day), injector, baseline)
         first = json.loads(server.recv(65536).decode("utf-8")[len(QUEUE_PREFIX):])
@@ -328,3 +330,107 @@ def test_a_failing_baseline_never_stops_detection(tmp_path: Path) -> None:
         assert "behaviour_seen_days" not in alert["anomaly_detector"]
     finally:
         server.close()
+
+
+NO_SCORE_REACHES = 1e9
+PERSISTENCE = "/usr/bin/tee /etc/systemd/system/sshd-helper.service"
+
+
+class _RecordingInjector:
+    def __init__(self, delivered: bool = True) -> None:
+        self.alerts: list = []
+        self.delivered = delivered
+
+    def send_alert(self, *args, **details) -> bool:
+        self.alerts.append(details)
+        return self.delivered
+
+
+def _run_command(command: str, day: str = "2026-12-10", user: str = "admin", **overrides) -> list:
+    """Score ``command`` far below tau and return the alerts it raised."""
+    injector = overrides.pop("injector", None) or _RecordingInjector()
+    model = LogAutoencoder()
+    model.eval()
+    arguments = {
+        "tau": NO_SCORE_REACHES,
+        "scaler_mean": IDENTITY_MEAN,
+        "scaler_var": IDENTITY_VAR,
+        "recent_alerts": {},
+        "cooldown": 0.0,
+        **overrides,
+    }
+    line = json.dumps(
+        {
+            "timestamp": f"{day}T10:00:00.000+0000",
+            "agent": {"id": "001"},
+            "data": {"srcuser": user, "command": command},
+        }
+    )
+    process_line(line, ISOSanitizer(), LogVectorizer(), model, injector, **arguments)
+    return injector.alerts
+
+
+def test_low_scoring_persistence_command_alerts() -> None:
+    """The model may have learnt the flag as normal; the indicator still alerts."""
+    (alert,) = _run_command(PERSISTENCE, baseline=BehaviourBaseline())
+    assert alert["raised_by_indicators"] == ("persistence_config",)
+    assert alert["severity"] < 1.0
+    assert alert["seen_days"] == 0
+
+
+def test_low_scoring_command_without_a_risk_indicator_stays_quiet() -> None:
+    assert _run_command("/usr/bin/docker ps", baseline=BehaviourBaseline()) == []
+    assert _run_command("/usr/bin/apt install htop", baseline=BehaviourBaseline()) == []
+
+
+def test_established_persistence_command_does_not_alert() -> None:
+    baseline = BehaviourBaseline(min_count=3, critical_min_days=3)
+    for day in ("2026-12-01", "2026-12-02", "2026-12-03"):
+        assert _run_command(PERSISTENCE, day=day, baseline=baseline)
+    assert _run_command(PERSISTENCE, day="2026-12-04", baseline=baseline) == []
+    assert _run_command(PERSISTENCE, day="2026-12-04", user="other", baseline=baseline)
+
+
+def test_indicators_alert_without_a_baseline() -> None:
+    (alert,) = _run_command(PERSISTENCE, baseline=None)
+    assert alert["seen_days"] is None
+
+
+def test_indicators_alert_when_the_baseline_fails() -> None:
+    baseline = BehaviourBaseline()
+    baseline._db.close()
+    (alert,) = _run_command(PERSISTENCE, baseline=baseline)
+    assert alert["raised_by_indicators"] == ("persistence_config",)
+
+
+def test_an_alert_above_tau_is_attributed_to_the_score() -> None:
+    (alert,) = _run_command(PERSISTENCE, tau=1e-6)
+    assert alert["raised_by_indicators"] == ()
+    assert alert["severity"] > 1.0
+
+
+def test_a_corrupt_baseline_file_does_not_stop_the_detector(tmp_path: Path) -> None:
+    path = tmp_path / "baseline.sqlite"
+    path.write_bytes(b"not a database" * 100)
+    assert open_baseline({"behaviour_baseline": {"path": str(path)}}) is None
+
+
+def test_heartbeat_separates_scored_from_dropped_lines(monkeypatch, caplog) -> None:
+    """Most archive lines are never scored; counting them all hides a blind detector."""
+    lines = [_sample_event_line(), "{ not json", json.dumps({"data": {"level": "3"}})]
+    config = {
+        "wazuh_archives_path": "unused",
+        "wazuh_socket_path": "/nonexistent/socket",
+        "model_save_path": "unused",
+        "anomaly_threshold_tau": NO_SCORE_REACHES,
+        "scaler_mean": IDENTITY_MEAN,
+        "scaler_var": IDENTITY_VAR,
+        "behaviour_baseline": {"enabled": False},
+    }
+    monkeypatch.setattr(pipeline, "HEARTBEAT_EVERY", len(lines))
+    monkeypatch.setattr(pipeline, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline, "load_inference_model", lambda cfg: LogAutoencoder().eval())
+    monkeypatch.setattr(pipeline, "tail_wazuh_archives", lambda path: iter(lines))
+    with caplog.at_level("INFO"):
+        pipeline.run_realtime_inference("unused")
+    assert "processed=3 scored=1 dropped=2 above_tau=0" in caplog.text
