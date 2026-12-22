@@ -189,6 +189,16 @@ def matched_indicators(command: str) -> tuple[str, ...]:
     return tuple(name for name in INDICATOR_FLAGS if _FLAG_PATTERNS[name].search(command))
 
 
+# Installing packages is routine administration: the flag gives the model context
+# but does not justify an alert on its own.
+ADVISORY_INDICATORS: frozenset[str] = frozenset({"package_management"})
+
+
+def alerting_indicators(command: str) -> tuple[str, ...]:
+    """Return the indicators of ``command`` that warrant an alert at any score."""
+    return tuple(name for name in matched_indicators(command) if name not in ADVISORY_INDICATORS)
+
+
 def _scalar_text(value: Any) -> str:
     """Return a scalar field as stripped text; structured values yield ``""``."""
     if isinstance(value, (dict, list)) or value is None:
@@ -490,6 +500,11 @@ _FEATURE_DESCRIPTIONS: Dict[str, tuple[str, ...]] = {
     "agent_id": ("host pattern unusual",),
     "working_directory": ("working directory pattern unusual",),
 }
+
+
+def describe_indicator(name: str) -> str:
+    """Return the plain-language meaning of an indicator flag."""
+    return _FEATURE_DESCRIPTIONS[name][0]
 
 
 def feature_layout() -> List[tuple[str, int, int]]:
