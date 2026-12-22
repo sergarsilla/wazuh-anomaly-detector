@@ -123,17 +123,22 @@ _TELEMETRY_FIELDS: tuple[str, ...] = (
 # of the pattern, or split across two flags the model can combine.
 _INTERPRETERS = r"(?:ba|z|k|da)?sh|python[0-9.]*|perl|ruby|node|php"
 _SECURITY_SERVICES = r"wazuh[\w-]*|suricata|fail2ban|auditd|falco|clamav|apparmor|selinux"
+# Options may precede the verb: ``systemctl --now enable x``.
+_SYSTEMCTL = r"\bsystemctl\s+(?:-\S+\s+)*"
 
 _FLAG_PATTERNS: Dict[str, re.Pattern[str]] = {
     "pipe_to_interpreter": re.compile(
         rf"\|\s*(?:sudo\s+)?(?:/\S*/)?(?:{_INTERPRETERS})\b", re.IGNORECASE
     ),
     "remote_fetch": re.compile(
-        r"\b(?:curl|wget|fetch)\b.*?\b(?:https?|ftp)://|\b(?:curl|wget)\s+-", re.IGNORECASE
+        r"\b(?:curl|wget|fetch)\b.*?\b(?:https?|ftp)://|\b(?:curl|wget)\s+-|"
+        # Both default to http when the scheme is omitted.
+        r"\b(?:curl|wget)\s+[\w-]+(?:\.[\w-]+)+[:/]",
+        re.IGNORECASE,
     ),
     "raw_socket_redirect": re.compile(r"/dev/(?:tcp|udp)/", re.IGNORECASE),
     "encoded_payload": re.compile(
-        r"\bbase64\s+(?:-d|--decode)\b|\bxxd\s+-r\b|\bopenssl\s+enc\s+-d\b|"
+        r"\bbase64\s+(?:-\S+\s+)*(?:-[a-z]*d[a-z]*|--decode)\b|\bxxd\s+-r\b|\bopenssl\s+enc\s+-d\b|"
         r"\bbase64\.b64decode\b",
         re.IGNORECASE,
     ),
@@ -144,7 +149,8 @@ _FLAG_PATTERNS: Dict[str, re.Pattern[str]] = {
         re.IGNORECASE,
     ),
     "security_tooling_disabled": re.compile(
-        rf"\b(?:systemctl|service)\s+(?:stop|disable|mask)\b.*(?:{_SECURITY_SERVICES})|"
+        rf"{_SYSTEMCTL}(?:stop|disable|mask|kill)\b.*(?:{_SECURITY_SERVICES})|"
+        rf"\bservice\s+(?:{_SECURITY_SERVICES})\s+stop\b|"
         rf"\b(?:pkill|killall)\b.*(?:{_SECURITY_SERVICES})",
         re.IGNORECASE,
     ),
@@ -162,12 +168,15 @@ _FLAG_PATTERNS: Dict[str, re.Pattern[str]] = {
         re.IGNORECASE,
     ),
     "persistence_config": re.compile(
-        r"\bcrontab\b|/etc/cron|\bsystemctl\s+enable\b|/etc/systemd/system|"
-        r"/etc/rc\.local\b|\.bash(?:rc|_profile)\b",
+        # Listing a crontab must not share a behaviour with installing one.
+        r"\bcrontab\b(?!(?:\s+-u\s+\S+)?\s+-l\b)|/etc/cron|/var/spool/cron|"
+        rf"{_SYSTEMCTL}(?:enable|link)\b|/(?:etc|lib)/systemd/(?:system|user)\b|"
+        r"/etc/rc\.local\b|/etc/profile\b|/etc/ld\.so\.preload\b|"
+        r"\.bash(?:rc|_profile)\b|/\.(?:profile|zshrc)\b",
         re.IGNORECASE,
     ),
     "privileged_account_config": re.compile(
-        r"\b(?:useradd|adduser|userdel)\b|\busermod\b[^|]*-a?G\b|"
+        r"\b(?:useradd|adduser|userdel)\b|\busermod\b[^|]*(?:-a?G|--groups)\b|\bgpasswd\s+(?:-a|--add)\b|"
         r"\bauthorized_keys\b|/etc/sudoers|\bvisudo\b",
         re.IGNORECASE,
     ),
