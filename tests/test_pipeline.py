@@ -295,7 +295,7 @@ def test_established_behaviour_is_learnt_and_stops_alerting(tmp_path: Path) -> N
     server.setblocking(False)
     try:
         injector = WazuhSocketInjector(socket_path)
-        baseline = BehaviourBaseline(min_days=3, min_count=3)
+        baseline = BehaviourBaseline(min_count=3, critical_min_days=3)
         for day in ("2026-12-01", "2026-12-02", "2026-12-03"):
             _run_line(_timestamped_event_line(day), injector, baseline)
         first = json.loads(server.recv(65536).decode("utf-8")[len(QUEUE_PREFIX):])
@@ -384,7 +384,7 @@ def test_low_scoring_command_without_a_risk_indicator_stays_quiet() -> None:
 
 
 def test_established_persistence_command_does_not_alert() -> None:
-    baseline = BehaviourBaseline(min_days=3, min_count=3)
+    baseline = BehaviourBaseline(min_count=3, critical_min_days=3)
     for day in ("2026-12-01", "2026-12-02", "2026-12-03"):
         assert _run_command(PERSISTENCE, day=day, baseline=baseline)
     assert _run_command(PERSISTENCE, day="2026-12-04", baseline=baseline) == []

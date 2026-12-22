@@ -43,6 +43,8 @@ CRITICAL_INDICATORS: FrozenSet[str] = frozenset(
         "encoded_payload",
         "pipe_to_interpreter",
         "container_escape",
+        "persistence_config",
+        "privileged_account_config",
     }
 )
 
