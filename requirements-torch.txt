@@ -2,7 +2,7 @@
 #    uv pip compile --universal --python-version=3.13 --emit-index-url --output-file=requirements-torch.txt requirements-torch.in
 --index-url https://download.pytorch.org/whl/cpu
 
-filelock==4.3.0
+filelock==4.6.1
     # via torch
 fsspec==2026.9.0
     # via torch
